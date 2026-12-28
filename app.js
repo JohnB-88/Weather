@@ -122,19 +122,37 @@ async function home(live) {
   <div class="band" id="radar"><h2>Live radar</h2><p class="soft">Covers the lower 48 states.</p>${RADAR}</div>
   ${f ? `<div class="band" id="days"><h2>Next 8 days</h2>${f.daily.time.map((t, i) => { const a = f.daily.temperature_2m_min[i], b = f.daily.temperature_2m_max[i], snow = f.daily.snowfall_sum[i]; return `<div class="day"><b>${i ? dayOf(t) : "Today"}</b>${icon(sky(f.daily.weather_code[i]).icon)}<span class="soft">${snow >= 0.5 ? `${snow.toFixed(1)} in snow` : `${n0(f.daily.precipitation_probability_max[i])}%`}</span><div class="range"><span>${n0(a)}°</span><div><i style="left:${(a - lo) / span * 100}%;width:${Math.max(3, (b - a) / span * 100)}%"></i></div><span>${n0(b)}°</span></div></div>`; }).join("")}</div>` : ""}
   ${cams.data?.length ? `<div class="band" id="cams"><h2>Webcams near you</h2><div class="cams">${cams.data.map((w) => `<a href="${link(w.link)}" target="_blank" rel="noopener"><img src="${link(w.image)}" alt="" loading="lazy">${esc(w.title)}</a>`).join("")}</div><p class="soft">Webcams provided by <a href="https://www.windy.com/webcams" target="_blank" rel="noopener">Windy.com</a></p></div>` : d.me.is_owner && cams.error === "not_connected" ? `<div class="band"><h2>Webcams near you</h2><p>These turn on once the free Windy key is added.</p></div>` : ""}
-  <div class="band"><h2>Account</h2><p>Signed in as ${esc(d.me.name)}.</p><div class="row">${d.me.is_owner ? `<button id="inv" type="button">Invite a friend</button>` : ""}<button id="out" type="button">Sign out</button></div><p id="code"></p></div>
+  <div class="band"><h2>Account</h2><p>Signed in as ${esc(d.me.name)}.</p><div class="row">${d.me.is_owner ? `<button id="inv" type="button">Invite a friend</button>` : ""}<button id="out" type="button">Sign out</button></div><div id="code" role="status"></div></div>
   <div class="band soft">Forecasts by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0). In an emergency, follow official warnings, not this site.</div>`;
   // Buttons, not #links: the hash picks which tab is showing.
   $("#jump").innerHTML = [["radar", "Radar"], ["days", "8 days"], ["cams", "Webcams"]].filter(([id]) => $("#" + id)).map(([id, l]) => `<button type="button" data-to="${id}">${l}</button>`).join("");
   $("#jump").onclick = (e) => $("#" + (e.target.dataset.to ?? "none"))?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   $("#move").onclick = () => pickPlace(false);
   $("#out").onclick = async () => { await auth.signOut(); signIn(false); };
-  if ($("#inv")) $("#inv").onclick = async () => {
-    try { const { code } = await api("invite", { uses: 1 }); $("#code").textContent = `Send your friend this link. It works once, for 30 days: ${location.origin}${location.pathname}?invite=${code}`; } catch (e) { $("#code").textContent = e.message; }
-  };
+  if ($("#inv")) $("#inv").onclick = invite;
   const map = makeMap($("#map"), [d.me.lat, d.me.lon], 7);
   L.circleMarker([d.me.lat, d.me.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#122036", fillOpacity: 1 }).addTo(map);
   radar(map, $("#when"), $("#play"));
+}
+
+async function invite() {
+  const box = $("#code"), button = $("#inv");
+  button.disabled = true;
+  try {
+    const { code } = await api("invite", { uses: 1 }), url = `${location.origin}${location.pathname}?invite=${code}`;
+    box.innerHTML = `<p style="margin-top:14px">Send this link to one friend. It works once, for 30 days.</p><label>Invite link<input id="url" readonly></label><div class="row"><button id="copy" class="go" type="button">Copy link</button>${navigator.share ? `<button id="share" type="button">Share</button>` : ""}</div>`;
+    const field = $("#url"), copy = $("#copy");
+    field.value = url;
+    field.onfocus = () => field.select();
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(url); copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy link", 2000); }
+      catch { field.focus(); field.select(); copy.textContent = "Press and hold the link to copy"; }
+    };
+    // Closing the share menu without picking anything counts as an error; there is nothing to report.
+    if ($("#share")) $("#share").onclick = () => navigator.share({ title: "Storm crew weather", text: "Join me on our weather site", url }).catch(() => {});
+    button.textContent = "Invite another friend";
+  } catch (e) { box.textContent = e.message; }
+  button.disabled = false;
 }
 
 // ---- Station ----
