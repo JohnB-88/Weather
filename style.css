@@ -43,3 +43,5 @@ svg.i{width:26px;height:26px;fill:currentColor;flex:none}.l{fill:none;stroke:cur
 .plot{width:100%;height:240px;display:block;touch-action:pan-y}.plot text{fill:var(--soft);font-size:14px}
 #tip{position:fixed;z-index:1200;pointer-events:none;background:var(--ink);color:var(--bg);padding:6px 10px;border-radius:6px;font-size:15px}
 .scroll{overflow:auto;max-height:320px}table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:start;padding:6px 10px 6px 0;border-bottom:1px solid var(--line)}
+.warn{background:#b3121f;color:#fff;padding:13px max(5vw,16px);border-bottom:1px solid #ffffff55}.warn.watch{background:#ffc933;color:#241a00}.warn summary{cursor:pointer}.warn b{font:700 22px/1.15 "Barlow Condensed",sans-serif}.warn div{white-space:pre-line;font-size:16px;margin-top:10px;max-width:70ch}
+.check{display:flex;gap:12px;align-items:center;min-height:44px;margin:0}.check input{width:22px;height:22px;min-height:0;flex:none;accent-color:#1660b8}

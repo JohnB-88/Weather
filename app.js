@@ -84,6 +84,44 @@ function signIn(joining = new URLSearchParams(location.search).has("invite"), me
   };
 }
 
+// ---- Warnings ----
+const ALERTS = { tornado: "Tornado warnings", thunderstorm: "Severe thunderstorm warnings", flood: "Flash flood warnings", winter: "Blizzard, ice and snow warnings", tropical: "Hurricane and tropical storm warnings", wind: "Damaging wind warnings", watch: "Tornado, storm and hurricane watches" };
+// End times carry the affected place's own UTC offset, so read the clock straight from the text.
+function until(ends) {
+  const m = /^(\d{4}-\d\d-\d\d)T(\d\d):(\d\d)/.exec(ends ?? "");
+  return m ? ` until ${dayOf(m[1])} ${m[2] % 12 || 12}:${m[3]} ${m[2] < 12 ? "AM" : "PM"}` : "";
+}
+const stillOn = (a) => a.kind && (!a.ends || Date.parse(a.ends) > Date.now());
+// Most urgent first: the order of ALERTS.
+const ranked = (list) => (list ?? []).filter(stillOn).sort((a, b) => Object.keys(ALERTS).indexOf(a.kind) - Object.keys(ALERTS).indexOf(b.kind));
+const banner = (a, where) => {
+  const head = `<b>${esc(a.event)}</b> <span>${esc(where)}${esc(until(a.ends))}</span>`, tone = a.kind === "watch" ? "warn watch" : "warn";
+  return a.text ? `<details class="${tone}" data-key="${esc(a.key)}"><summary>${head}</summary><div>${esc([a.advice, a.text].filter(Boolean).join("\n\n"))}</div></details>` : `<div class="${tone}">${head}</div>`;
+};
+function showWarnings(el, d, place) {
+  const mine = ranked(d.alerts?.data), open = new Set([...el.querySelectorAll("details[open]")].map((x) => x.dataset.key));
+  // Skip a station's warning when the same one is already showing for this person.
+  const html = mine.map((a) => banner(a, `for ${place}`)).join("") + (d.stations ?? []).map((s) => ranked(s.alerts).filter((a) => !mine.some((m) => m.key === a.key)).map((a) => banner(a, `at ${s.name}`)).join("")).join("");
+  if (el.dataset.html === html) return; // don't make screen readers repeat it
+  el.dataset.html = html; el.innerHTML = html;
+  el.querySelectorAll("details").forEach((x) => x.open = open.has(x.dataset.key));
+}
+function alertSettings(el, me, email) {
+  if (!me.mail_ready) { el.innerHTML = me.is_owner ? `<h2>Email warnings</h2><p>These turn on for everyone once the sending email account is added.</p>` : ""; el.hidden = !me.is_owner; return; }
+  const on = me.alert_types.length > 0;
+  el.innerHTML = `<h2>Email warnings</h2><p>${on ? "On" : "Off"}. Get an email at ${esc(email)} when the National Weather Service issues one of these for your place.</p>
+  <form>${Object.entries(ALERTS).map(([k, l]) => `<label class="check"><input type="checkbox" value="${k}" ${(on ? me.alert_types.includes(k) : k !== "watch") ? "checked" : ""}>${l}</label>`).join("")}
+  <div class="row"><button class="go">${on ? "Save" : "Turn on emails"}</button>${on ? `<button type="button" id="mailoff">Turn off</button><button type="button" id="mailtest">Send me a test</button>` : ""}</div></form><p role="status"></p><p class="soft">Emails can arrive late. Keep emergency alerts on in your phone's settings too.</p>`;
+  const say = (t) => $("[role=status]", el).textContent = t;
+  const save = async (types, done) => {
+    try { me.alert_types = (await api("alert_settings", { types })).alert_types; alertSettings(el, me, email); $("[role=status]", el).textContent = done; } catch (e) { say(e.message); }
+  };
+  $("form", el).onsubmit = (e) => { e.preventDefault(); const types = [...el.querySelectorAll("input:checked")].map((x) => x.value); save(types, types.length ? "Saved. Send yourself a test to make sure it arrives." : "Emails are off."); };
+  if (!on) return;
+  $("#mailoff").onclick = () => save([], "Emails are off.");
+  $("#mailtest").onclick = async (e) => { e.target.disabled = true; say("Sending"); try { say(`Sent to ${(await api("alert_test")).sent_to}. Check spam if you don't see it.`); } catch (err) { say(err.message); } e.target.disabled = false; };
+}
+
 // ---- My weather ----
 function pickPlace(first) {
   clear();
@@ -113,19 +151,27 @@ async function home(live) {
   const from = f ? Math.max(0, f.hourly.time.findIndex((t) => t.slice(0, 13) === c.time.slice(0, 13))) : 0;
   const lo = f && Math.min(...f.daily.temperature_2m_min), span = f && Math.max(...f.daily.temperature_2m_max) - lo || 1;
   const cams = d.webcams;
-  main.innerHTML = `<section class="sky ${!c?.is_day ? "night" : s && s.icon !== "sun" && c.weather_code !== 2 ? "grey" : ""}"><div class="band"><div class="row" style="justify-content:space-between"><h1>${esc(d.me.place)}</h1><button id="move" type="button">Change place</button></div><div class="row jump" id="jump"></div>
+  main.innerHTML = `<div id="warn" role="alert"></div><section class="sky ${!c?.is_day ? "night" : s && s.icon !== "sun" && c.weather_code !== 2 ? "grey" : ""}"><div class="band"><div class="row" style="justify-content:space-between"><h1>${esc(d.me.place)}</h1><button id="move" type="button">Change place</button></div><div class="row jump" id="jump"></div>
   ${f ? `<div class="big">${n0(c.temperature_2m)}°</div><div class="row cond">${icon(s.icon)} ${s.label}. Feels like ${n0(c.apparent_temperature)}°</div><p>Wind ${n0(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}, gusts ${n0(c.wind_gusts_10m)}. Humidity ${n0(c.relative_humidity_2m)}%.</p>` : ""}${fresh(d.forecast, "Open-Meteo")}</div>
   <svg class="ridge" viewBox="0 0 1200 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70Q90 60 170 28Q230 6 290 34Q380 78 470 52Q560 20 640 8Q720 26 800 60Q900 84 1000 40Q1080 12 1200 58V110H0z" fill="#ffffff45"/><path d="M0 92Q140 58 290 74T600 62T900 84T1200 66V110H0z" style="fill:var(--bg)"/></svg></section>
-  <div class="band">${(d.alerts.data ?? []).map((a) => `<details class="alert"><summary>${esc(a.headline || a.event)}</summary><div>${esc(a.text)}\n\n${esc(a.advice)}</div></details>`).join("") || (d.alerts.fetched_at && !d.alerts.stale ? `<p>No official weather alerts for you right now.</p>` : "")}
+  <div class="band">${(d.alerts.data ?? []).filter((a) => !a.kind).map((a) => `<details class="alert"><summary>${esc(a.headline || a.event)}</summary><div>${esc(a.text)}\n\n${esc(a.advice)}</div></details>`).join("") || (d.alerts.fetched_at && !d.alerts.stale && !d.alerts.data?.length ? `<p>No official weather alerts for you right now.</p>` : "")}
   ${d.alerts.data ? fresh(d.alerts, "the National Weather Service") : `<p class="soft">Official alerts cover US places only, or the alert service isn't answering.</p>`}</div>
   ${f ? `<div class="band"><h2>Next 24 hours</h2><div class="hours" tabindex="0">${f.hourly.time.slice(from, from + 24).map((t, i) => { const k = from + i, day = f.daily.time.indexOf(t.slice(0, 10)), h = sky(f.hourly.weather_code[k], t >= f.daily.sunrise[day] && t < f.daily.sunset[day]); return `<div><span class="soft">${i ? hourOf(t) : "Now"}</span><b>${n0(f.hourly.temperature_2m[k])}°</b>${icon(h.icon)}<br><span class="soft">${n0(f.hourly.precipitation_probability[k])}%</span></div>`; }).join("")}</div></div>` : ""}
   <div class="band" id="radar"><h2>Live radar</h2><p class="soft">Covers the lower 48 states.</p>${RADAR}</div>
   ${f ? `<div class="band" id="days"><h2>Next 8 days</h2>${f.daily.time.map((t, i) => { const a = f.daily.temperature_2m_min[i], b = f.daily.temperature_2m_max[i], snow = f.daily.snowfall_sum[i]; return `<div class="day"><b>${i ? dayOf(t) : "Today"}</b>${icon(sky(f.daily.weather_code[i]).icon)}<span class="soft">${snow >= 0.5 ? `${snow.toFixed(1)} in snow` : `${n0(f.daily.precipitation_probability_max[i])}%`}</span><div class="range"><span>${n0(a)}°</span><div><i style="left:${(a - lo) / span * 100}%;width:${Math.max(3, (b - a) / span * 100)}%"></i></div><span>${n0(b)}°</span></div></div>`; }).join("")}</div>` : ""}
   ${cams.data?.length ? `<div class="band" id="cams"><h2>Webcams near you</h2><div class="cams">${cams.data.map((w) => `<a href="${link(w.link)}" target="_blank" rel="noopener"><img src="${link(w.image)}" alt="" loading="lazy">${esc(w.title)}</a>`).join("")}</div><p class="soft">Webcams provided by <a href="https://www.windy.com/webcams" target="_blank" rel="noopener">Windy.com</a></p></div>` : d.me.is_owner && cams.error === "not_connected" ? `<div class="band"><h2>Webcams near you</h2><p>These turn on once the free Windy key is added.</p></div>` : ""}
+  <div class="band" id="mail"></div>
   <div class="band"><h2>Account</h2><p>Signed in as ${esc(d.me.name)}.</p><div class="row">${d.me.is_owner ? `<button id="inv" type="button">Invite a friend</button>` : ""}<button id="out" type="button">Sign out</button></div><div id="code" role="status"></div></div>
   <div class="band soft">Forecasts by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0). In an emergency, follow official warnings, not this site.</div>`;
+  const warn = $("#warn"), place = d.me.place.split(",")[0];
+  showWarnings(warn, d, place);
+  // Keep the banner current while the page stays open.
+  timers.push(setInterval(async () => { if (document.hidden) return; try { const w = await api("alerts"); if (live()) showWarnings(warn, w, place); } catch { showWarnings(warn, d, place); } }, 60000));
+  const { data: signedIn } = await auth.getSession();
+  if (!live()) return;
+  alertSettings($("#mail"), d.me, signedIn.session?.user.email ?? "your address");
   // Buttons, not #links: the hash picks which tab is showing.
-  $("#jump").innerHTML = [["radar", "Radar"], ["days", "8 days"], ["cams", "Webcams"]].filter(([id]) => $("#" + id)).map(([id, l]) => `<button type="button" data-to="${id}">${l}</button>`).join("");
+  $("#jump").innerHTML = [["radar", "Radar"], ["days", "8 days"], ["cams", "Webcams"], ["mail", "Email warnings"]].filter(([id]) => $("#" + id) && !$("#" + id).hidden).map(([id, l]) => `<button type="button" data-to="${id}">${l}</button>`).join("");
   $("#jump").onclick = (e) => $("#" + (e.target.dataset.to ?? "none"))?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   $("#move").onclick = () => pickPlace(false);
   $("#out").onclick = async () => { await auth.signOut(); signIn(false); };
@@ -161,11 +207,11 @@ async function station(live) {
   if (!live()) return;
   clear();
   main.innerHTML = all.map((s) => {
-    const o = s.now.data;
-    if (!o) return `<div class="band"><h1>${esc(s.name)}</h1><p>${s.now.error === "not_connected" ? "The station's readings start once John adds the Weather Underground key." : "Weather Underground isn't answering right now."}</p></div>`;
+    const o = s.now.data, warned = ranked(s.alerts).map((a) => banner(a, `at ${s.name}`)).join("");
+    if (!o) return `${warned}<div class="band"><h1>${esc(s.name)}</h1><p>${s.now.error === "not_connected" ? "The station's readings start once John adds the Weather Underground key." : "Weather Underground isn't answering right now."}</p></div>`;
     const w = s.week?.data ?? [], hot = w.length && Math.max(...w.map((h) => h.high ?? -99)), cold = w.length && Math.min(...w.map((h) => h.low ?? 199));
     const facts = [["Humidity", `${n0(o.humidity)}%`], ["Dew point", `${n0(o.dew)}°`], ["Wind", `${n0(o.wind)} mph ${compass(o.wind_dir)}`], ["Gust", `${n0(o.gust)} mph`], ["Rain today", `${(o.rain_today ?? 0).toFixed(2)} in`], ["Pressure", `${o.pressure?.toFixed(2) ?? "--"} in`], ...(w.length ? [["7-day high", `${n0(hot)}°`], ["7-day low", `${n0(cold)}°`]] : [])];
-    return `<section class="sky"><div class="band"><h1>${esc(s.name)}</h1><div class="big">${o.temp?.toFixed(1) ?? "--"}°</div><p class="cond">Feels like ${n0(o.feels)}°</p>${fresh(s.now, "the station", o.observed_at)}</div><svg class="ridge" viewBox="0 0 1200 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 92Q140 58 290 74T600 62T900 84T1200 66V110H0z" style="fill:var(--bg)"/></svg></section>
+    return `${warned}<section class="sky"><div class="band"><h1>${esc(s.name)}</h1><div class="big">${o.temp?.toFixed(1) ?? "--"}°</div><p class="cond">Feels like ${n0(o.feels)}°</p>${fresh(s.now, "the station", o.observed_at)}</div><svg class="ridge" viewBox="0 0 1200 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 92Q140 58 290 74T600 62T900 84T1200 66V110H0z" style="fill:var(--bg)"/></svg></section>
     <div class="band"><dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl></div>
     ${w.length > 1 ? `<div class="band"><h2>Temperature, last 7 days</h2><svg class="plot" tabindex="0" role="img" aria-label="Hourly average temperature for the last 7 days. The table below has every value."></svg>${fresh(s.week, "Weather Underground")}<details><summary>Show as a table</summary><div class="scroll"><table><tr><th>Time</th><th>Average</th><th>Rain</th></tr>${[...w].reverse().map((h) => `<tr><td>${stamp(h.t)}</td><td>${n0(h.avg)}°</td><td>${(h.rain ?? 0).toFixed(2)} in</td></tr>`).join("")}</table></div></details></div>` : ""}`;
   }).join("");
