@@ -1,6 +1,5 @@
 // The key below is Supabase's publishable key. It is meant to be public; all data access is checked on the server.
 const URL_ = "https://hohsakqrqlmcviaalvcb.supabase.co", KEY = "sb_publishable_WS9ipm-DjxAUioErhtsFpg_sutGWYjY";
-const auth = supabase.createClient(URL_, KEY).auth;
 const $ = (s, el = document) => el.querySelector(s);
 const main = $("#main");
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -9,14 +8,22 @@ const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#${n}"/></svg>
 const n0 = (v) => v == null ? "--" : Math.round(v);
 
 async function api(action, body = {}) {
-  const { data } = await auth.getSession();
   const r = await fetch(`${URL_}/functions/v1/weather`, {
-    method: "POST", headers: { "Content-Type": "application/json", apikey: KEY, Authorization: `Bearer ${data.session?.access_token ?? ""}` },
+    method: "POST", headers: { "Content-Type": "application/json", apikey: KEY },
     body: JSON.stringify({ action, ...body }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || "Can't reach the weather server. Try again in a minute."), { status: r.status });
   return j;
+}
+
+// The town lives on this device only. If the browser blocks storage, it lasts until the page closes.
+let spot = null;
+try { spot = JSON.parse(localStorage.getItem("spot")); } catch { /* storage is blocked */ }
+if (typeof spot?.lat !== "number" || typeof spot?.lon !== "number" || !spot.place) spot = null;
+function setSpot(h) {
+  spot = { place: h.place, lat: Math.round(h.lat * 100) / 100, lon: Math.round(h.lon * 100) / 100 };
+  try { localStorage.setItem("spot", JSON.stringify(spot)); } catch { /* storage is blocked */ }
 }
 
 // Every block says how old its numbers are.
@@ -59,31 +66,6 @@ function radar(map, label, button) {
 }
 const RADAR = `<div class="row"><button id="play" type="button">Play last 50 min</button><span id="when" class="soft"></span></div><div id="map" class="map"></div>`;
 
-// ---- Sign in ----
-function signIn(joining = new URLSearchParams(location.search).has("invite"), message = "") {
-  clear(); $("#nav").hidden = true;
-  main.innerHTML = `<div class="band" style="max-width:480px"><h1>Storm crew weather</h1><p>Your local weather, John's station and the big storms, for friends only.</p>
-  <form id="f">${joining ? `<label>Invite code<input id="code" autocomplete="off" autocapitalize="characters" required></label><label>Your name<input id="name" maxlength="40" autocomplete="name" required></label>` : ""}
-  <label>Email<input id="email" type="email" autocomplete="email" required></label>
-  <label>Password<input id="password" type="password" minlength="8" autocomplete="${joining ? "new-password" : "current-password"}" required></label>
-  <p id="msg" class="bad" role="alert"></p><div class="row"><button class="go">${joining ? "Join" : "Sign in"}</button><button type="button" id="swap">${joining ? "I have an account" : "I have an invite"}</button></div></form></div>`;
-  $("#msg").textContent = message;
-  if (joining) $("#code").value = new URLSearchParams(location.search).get("invite") ?? "";
-  $("#swap").onclick = () => signIn(!joining);
-  $("#f").onsubmit = async (e) => {
-    e.preventDefault();
-    const go = $("#f .go"), email = $("#email").value.trim(), password = $("#password").value;
-    go.disabled = true; $("#msg").textContent = "";
-    try {
-      if (joining) await api("join", { code: $("#code").value, name: $("#name").value, email, password });
-      const { error } = await auth.signInWithPassword({ email, password });
-      if (error) throw new Error("That email and password don't match.");
-      history.replaceState(null, "", location.pathname + location.hash);
-      route();
-    } catch (err) { $("#msg").textContent = err.message; go.disabled = false; }
-  };
-}
-
 // ---- Warnings ----
 const ALERTS = { tornado: "Tornado warnings", thunderstorm: "Severe thunderstorm warnings", flood: "Flash flood warnings", winter: "Blizzard, ice and snow warnings", tropical: "Hurricane and tropical storm warnings", wind: "Damaging wind warnings", watch: "Tornado, storm and hurricane watches" };
 // End times carry the affected place's own UTC offset, so read the clock straight from the text.
@@ -99,33 +81,47 @@ const banner = (a, where) => {
   return a.text ? `<details class="${tone}" data-key="${esc(a.key)}"><summary>${head}</summary><div>${esc([a.advice, a.text].filter(Boolean).join("\n\n"))}</div></details>` : `<div class="${tone}">${head}</div>`;
 };
 function showWarnings(el, d, place) {
-  const mine = ranked(d.alerts?.data), open = new Set([...el.querySelectorAll("details[open]")].map((x) => x.dataset.key));
-  // Skip a station's warning when the same one is already showing for this person.
-  const html = mine.map((a) => banner(a, `for ${place}`)).join("") + (d.stations ?? []).map((s) => ranked(s.alerts).filter((a) => !mine.some((m) => m.key === a.key)).map((a) => banner(a, `at ${s.name}`)).join("")).join("");
+  const open = new Set([...el.querySelectorAll("details[open]")].map((x) => x.dataset.key));
+  const html = ranked(d.alerts?.data).map((a) => banner(a, `for ${place}`)).join("");
   if (el.dataset.html === html) return; // don't make screen readers repeat it
   el.dataset.html = html; el.innerHTML = html;
   el.querySelectorAll("details").forEach((x) => x.open = open.has(x.dataset.key));
 }
-function alertSettings(el, me, email) {
-  if (!me.mail_ready) { el.innerHTML = me.is_owner ? `<h2>Email warnings</h2><p>These turn on for everyone once the sending email account is added.</p>` : ""; el.hidden = !me.is_owner; return; }
-  const on = me.alert_types.length > 0;
-  el.innerHTML = `<h2>Email warnings</h2><p>${on ? "On" : "Off"}. Get an email at ${esc(email)} when the National Weather Service issues one of these for your place.</p>
-  <form>${Object.entries(ALERTS).map(([k, l]) => `<label class="check"><input type="checkbox" value="${k}" ${(on ? me.alert_types.includes(k) : k !== "watch") ? "checked" : ""}>${l}</label>`).join("")}
-  <div class="row"><button class="go">${on ? "Save" : "Turn on emails"}</button>${on ? `<button type="button" id="mailoff">Turn off</button><button type="button" id="mailtest">Send me a test</button>` : ""}</div></form><p role="status"></p><p class="soft">Emails can arrive late. Keep emergency alerts on in your phone's settings too.</p>`;
-  const say = (t) => $("[role=status]", el).textContent = t;
-  const save = async (types, done) => {
-    try { me.alert_types = (await api("alert_settings", { types })).alert_types; alertSettings(el, me, email); $("[role=status]", el).textContent = done; } catch (e) { say(e.message); }
+function mailSignUp(el) {
+  el.innerHTML = `<h2>Email warnings</h2><p>Optional. Get an email when the National Weather Service issues a warning for ${esc(spot.place)}. We'll send you a link to choose which ones.</p>
+  <form><label>Email<input id="email" type="email" autocomplete="email" maxlength="200" required></label><button class="go">Email me the link</button></form><p role="status"></p>`;
+  const say = (t) => $("[role=status]", el).textContent = t, go = $("button", el);
+  $("form", el).onsubmit = async (e) => {
+    e.preventDefault(); go.disabled = true; say("Sending");
+    try { await api("subscribe", { email: $("#email").value, ...spot }); say("Sent. Open the link in that email to turn warnings on. Check spam if you don't see it."); } catch (err) { say(err.message); }
+    go.disabled = false;
   };
-  $("form", el).onsubmit = (e) => { e.preventDefault(); const types = [...el.querySelectorAll("input:checked")].map((x) => x.value); save(types, types.length ? "Saved. Send yourself a test to make sure it arrives." : "Emails are off."); };
-  if (!on) return;
-  $("#mailoff").onclick = () => save([], "Emails are off.");
-  $("#mailtest").onclick = async (e) => { e.target.disabled = true; say("Sending"); try { say(`Sent to ${(await api("alert_test")).sent_to}. Check spam if you don't see it.`); } catch (err) { say(err.message); } e.target.disabled = false; };
+}
+// Opened from the private link in an email.
+async function mail(live, token, note = "") {
+  const p = await api("mail_get", { token });
+  if (!live()) return;
+  clear();
+  const other = spot && spot.place !== p.place;
+  main.innerHTML = `<div class="band" style="max-width:640px"><h1>Email warnings</h1><p>${p.on ? "On" : "Not on yet"}. Warnings for ${esc(p.place)} go to ${esc(p.email)}.</p>
+  <form>${Object.entries(ALERTS).map(([k, l]) => `<label class="check"><input type="checkbox" value="${k}" ${(p.on ? p.types.includes(k) : k !== "watch") ? "checked" : ""}>${l}</label>`).join("")}
+  ${other ? `<label class="check"><input type="checkbox" id="shift">Switch these emails to ${esc(spot.place)}</label>` : ""}
+  <div class="row"><button class="go">${p.on ? "Save" : "Turn on emails"}</button>${p.on ? `<button type="button" id="mailtest">Send me a test</button>` : ""}<button type="button" id="mailoff">${p.on ? "Turn off" : "No thanks"}</button></div></form><p role="status"></p><p class="soft">US places only. Emails can arrive late. Keep emergency alerts on in your phone's settings too.</p></div>`;
+  const say = (t) => $("[role=status]", main).textContent = t;
+  say(note);
+  $("form", main).onsubmit = async (e) => {
+    e.preventDefault();
+    const types = [...main.querySelectorAll("input[value]:checked")].map((x) => x.value).filter((k) => k in ALERTS);
+    try { await api("mail_save", { token, types, ...($("#shift")?.checked ? spot : {}) }); await mail(live, token, "Saved. Send yourself a test to make sure it arrives."); } catch (err) { say(err.message); }
+  };
+  $("#mailoff").onclick = async () => { try { await api("mail_off", { token }); main.innerHTML = `<div class="band"><h1>Emails are off</h1><p>Your email address has been removed. <a href="#home">Go to my weather</a></p></div>`; } catch (err) { say(err.message); } };
+  if (p.on) $("#mailtest").onclick = async (e) => { e.target.disabled = true; say("Sending"); try { say(`Sent to ${(await api("mail_test", { token })).sent_to}. Check spam if you don't see it.`); } catch (err) { say(err.message); } e.target.disabled = false; };
 }
 
 // ---- My weather ----
 function pickPlace(first) {
   clear();
-  main.innerHTML = `<div class="band" style="max-width:560px"><h1>${first ? "Where are you?" : "Change my place"}</h1><p>Search for your town or ZIP code. Only the site stores it, rounded to about half a mile, and friends can't see it.</p>
+  main.innerHTML = `<div class="band" style="max-width:560px"><h1>${first ? "Where are you?" : "Change my place"}</h1><p>Search for your town or ZIP code. There's no account: this device remembers it.</p>
   <form id="f"><label>Town or ZIP<input id="q" required maxlength="80" autocomplete="postal-code"></label><div class="row"><button class="go">Search</button>${first ? "" : `<a href="#home" id="back">Cancel</a>`}</div></form><p id="msg" class="bad" role="alert"></p><div id="hits" class="row"></div></div>`;
   if (!first) $("#back").onclick = (e) => { e.preventDefault(); route(); };
   $("#f").onsubmit = async (e) => {
@@ -134,24 +130,24 @@ function pickPlace(first) {
       const hits = await api("places", { q: $("#q").value });
       $("#hits").innerHTML = hits.map((h, i) => `<button type="button" data-i="${i}">${esc(h.place)}</button>`).join("");
       if (!hits.length) $("#msg").textContent = "No match. Try the nearest bigger town.";
-      $("#hits").onclick = async (ev) => {
+      $("#hits").onclick = (ev) => {
         const h = hits[ev.target.dataset.i]; if (!h) return;
-        try { await api("move", h); route(); } catch (err) { $("#msg").textContent = err.message; }
+        setSpot(h); route();
       };
     } catch (err) { $("#msg").textContent = err.message; }
   };
 }
 
 async function home(live) {
-  const d = await api("home");
+  if (!spot) return pickPlace(true);
+  const d = await api("home", spot);
   if (!live()) return;
-  if (!d.forecast) return pickPlace(true);
   clear();
   const f = d.forecast.data, c = f?.current, s = c && sky(c.weather_code, c.is_day);
   const from = f ? Math.max(0, f.hourly.time.findIndex((t) => t.slice(0, 13) === c.time.slice(0, 13))) : 0;
   const lo = f && Math.min(...f.daily.temperature_2m_min), span = f && Math.max(...f.daily.temperature_2m_max) - lo || 1;
   const cams = d.webcams;
-  main.innerHTML = `<div id="warn" role="alert"></div><section class="sky ${!c?.is_day ? "night" : s && s.icon !== "sun" && c.weather_code !== 2 ? "grey" : ""}"><div class="band"><div class="row" style="justify-content:space-between"><h1>${esc(d.me.place)}</h1><button id="move" type="button">Change place</button></div><div class="row jump" id="jump"></div>
+  main.innerHTML = `<div id="warn" role="alert"></div><section class="sky ${!c?.is_day ? "night" : s && s.icon !== "sun" && c.weather_code !== 2 ? "grey" : ""}"><div class="band"><div class="row" style="justify-content:space-between"><h1>${esc(spot.place)}</h1><button id="move" type="button">Change place</button></div><div class="row jump" id="jump"></div>
   ${f ? `<div class="big">${n0(c.temperature_2m)}°</div><div class="row cond">${icon(s.icon)} ${s.label}. Feels like ${n0(c.apparent_temperature)}°</div><p>Wind ${n0(c.wind_speed_10m)} mph ${compass(c.wind_direction_10m)}, gusts ${n0(c.wind_gusts_10m)}. Humidity ${n0(c.relative_humidity_2m)}%.</p>` : ""}${fresh(d.forecast, "Open-Meteo")}</div>
   <svg class="ridge" viewBox="0 0 1200 110" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70Q90 60 170 28Q230 6 290 34Q380 78 470 52Q560 20 640 8Q720 26 800 60Q900 84 1000 40Q1080 12 1200 58V110H0z" fill="#ffffff45"/><path d="M0 92Q140 58 290 74T600 62T900 84T1200 66V110H0z" style="fill:var(--bg)"/></svg></section>
   <div class="band">${(d.alerts.data ?? []).filter((a) => !a.kind).map((a) => `<details class="alert"><summary>${esc(a.headline || a.event)}</summary><div>${esc(a.text)}\n\n${esc(a.advice)}</div></details>`).join("") || (d.alerts.fetched_at && !d.alerts.stale && !d.alerts.data?.length ? `<p>No official weather alerts for you right now.</p>` : "")}
@@ -159,46 +155,29 @@ async function home(live) {
   ${f ? `<div class="band"><h2>Next 24 hours</h2><div class="hours" tabindex="0">${f.hourly.time.slice(from, from + 24).map((t, i) => { const k = from + i, day = f.daily.time.indexOf(t.slice(0, 10)), h = sky(f.hourly.weather_code[k], t >= f.daily.sunrise[day] && t < f.daily.sunset[day]); return `<div><span class="soft">${i ? hourOf(t) : "Now"}</span><b>${n0(f.hourly.temperature_2m[k])}°</b>${icon(h.icon)}<br><span class="soft">${n0(f.hourly.precipitation_probability[k])}%</span></div>`; }).join("")}</div></div>` : ""}
   <div class="band" id="radar"><h2>Live radar</h2><p class="soft">Covers the lower 48 states.</p>${RADAR}</div>
   ${f ? `<div class="band" id="days"><h2>Next 8 days</h2>${f.daily.time.map((t, i) => { const a = f.daily.temperature_2m_min[i], b = f.daily.temperature_2m_max[i], snow = f.daily.snowfall_sum[i]; return `<div class="day"><b>${i ? dayOf(t) : "Today"}</b>${icon(sky(f.daily.weather_code[i]).icon)}<span class="soft">${snow >= 0.5 ? `${snow.toFixed(1)} in snow` : `${n0(f.daily.precipitation_probability_max[i])}%`}</span><div class="range"><span>${n0(a)}°</span><div><i style="left:${(a - lo) / span * 100}%;width:${Math.max(3, (b - a) / span * 100)}%"></i></div><span>${n0(b)}°</span></div></div>`; }).join("")}</div>` : ""}
-  ${cams.data?.length ? `<div class="band" id="cams"><h2>Webcams near you</h2><div class="cams">${cams.data.map((w) => `<a href="${link(w.link)}" target="_blank" rel="noopener"><img src="${link(w.image)}" alt="" loading="lazy">${esc(w.title)}</a>`).join("")}</div><p class="soft">Webcams provided by <a href="https://www.windy.com/webcams" target="_blank" rel="noopener">Windy.com</a></p></div>` : d.me.is_owner && cams.error === "not_connected" ? `<div class="band"><h2>Webcams near you</h2><p>These turn on once the free Windy key is added.</p></div>` : ""}
-  <div class="band" id="mail"></div>
-  <div class="band"><h2>Account</h2><p>Signed in as ${esc(d.me.name)}.</p><div class="row">${d.me.is_owner ? `<button id="inv" type="button">Invite a friend</button>` : ""}<button id="out" type="button">Sign out</button></div><div id="code" role="status"></div></div>
+  ${cams.data?.length ? `<div class="band" id="cams"><h2>Webcams near you</h2><div class="cams">${cams.data.map((w) => `<a href="${link(w.link)}" target="_blank" rel="noopener"><img src="${link(w.image)}" alt="" loading="lazy">${esc(w.title)}</a>`).join("")}</div><p class="soft">Webcams provided by <a href="https://www.windy.com/webcams" target="_blank" rel="noopener">Windy.com</a></p></div>` : ""}
+  <div class="band" id="mail" ${d.mail_ready ? "" : "hidden"}></div>
+  <div class="band"><h2>Share this site</h2><p>Anyone with the link can use it. They pick their own town.</p><div class="row"><button id="share" type="button" class="go">Share the link</button></div></div>
   <div class="band soft">Forecasts by <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0). In an emergency, follow official warnings, not this site.</div>`;
-  const warn = $("#warn"), place = d.me.place.split(",")[0];
+  const warn = $("#warn"), place = spot.place.split(",")[0];
   showWarnings(warn, d, place);
   // Keep the banner current while the page stays open.
-  timers.push(setInterval(async () => { if (document.hidden) return; try { const w = await api("alerts"); if (live()) showWarnings(warn, w, place); } catch { showWarnings(warn, d, place); } }, 60000));
-  const { data: signedIn } = await auth.getSession();
-  if (!live()) return;
-  alertSettings($("#mail"), d.me, signedIn.session?.user.email ?? "your address");
+  timers.push(setInterval(async () => { if (document.hidden) return; try { const w = await api("alerts", spot); if (live()) showWarnings(warn, w, place); } catch { showWarnings(warn, d, place); } }, 60000));
+  if (d.mail_ready) mailSignUp($("#mail"));
   // Buttons, not #links: the hash picks which tab is showing.
   $("#jump").innerHTML = [["radar", "Radar"], ["days", "8 days"], ["cams", "Webcams"], ["mail", "Email warnings"]].filter(([id]) => $("#" + id) && !$("#" + id).hidden).map(([id, l]) => `<button type="button" data-to="${id}">${l}</button>`).join("");
   $("#jump").onclick = (e) => $("#" + (e.target.dataset.to ?? "none"))?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   $("#move").onclick = () => pickPlace(false);
-  $("#out").onclick = async () => { await auth.signOut(); signIn(false); };
-  if ($("#inv")) $("#inv").onclick = invite;
-  const map = makeMap($("#map"), [d.me.lat, d.me.lon], 7);
-  L.circleMarker([d.me.lat, d.me.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#122036", fillOpacity: 1 }).addTo(map);
+  $("#share").onclick = share;
+  const map = makeMap($("#map"), [spot.lat, spot.lon], 7);
+  L.circleMarker([spot.lat, spot.lon], { radius: 7, color: "#fff", weight: 2, fillColor: "#122036", fillOpacity: 1 }).addTo(map);
   radar(map, $("#when"), $("#play"));
 }
 
-async function invite() {
-  const box = $("#code"), button = $("#inv");
-  button.disabled = true;
-  try {
-    const { code } = await api("invite", { uses: 1 }), url = `${location.origin}${location.pathname}?invite=${code}`;
-    box.innerHTML = `<p style="margin-top:14px">Send this link to one friend. It works once, for 30 days.</p><label>Invite link<input id="url" readonly></label><div class="row"><button id="copy" class="go" type="button">Copy link</button>${navigator.share ? `<button id="share" type="button">Share</button>` : ""}</div>`;
-    const field = $("#url"), copy = $("#copy");
-    field.value = url;
-    field.onfocus = () => field.select();
-    copy.onclick = async () => {
-      try { await navigator.clipboard.writeText(url); copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy link", 2000); }
-      catch { field.focus(); field.select(); copy.textContent = "Press and hold the link to copy"; }
-    };
-    // Closing the share menu without picking anything counts as an error; there is nothing to report.
-    if ($("#share")) $("#share").onclick = () => navigator.share({ title: "Storm crew weather", text: "Join me on our weather site", url }).catch(() => {});
-    button.textContent = "Invite another friend";
-  } catch (e) { box.textContent = e.message; }
-  button.disabled = false;
+async function share(e) {
+  const url = location.origin + location.pathname, b = e.target;
+  if (navigator.share) return navigator.share({ title: "Storm crew weather", url }).catch(() => {}); // closing the menu counts as an error
+  try { await navigator.clipboard.writeText(url); b.textContent = "Copied"; setTimeout(() => b.textContent = "Share the link", 2000); } catch { b.textContent = url; }
 }
 
 // ---- Station ----
@@ -282,21 +261,22 @@ async function storms(live) {
 const VIEWS = { home, station, storms };
 let turn = 0;
 async function route() {
-  const mine = ++turn, name = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : "home";
-  const { data } = await auth.getSession();
-  if (!data.session) return signIn();
+  const mine = ++turn, token = /^#mail=(\w+)$/.exec(location.hash)?.[1], name = location.hash.slice(1) in VIEWS ? location.hash.slice(1) : "home";
   $("#nav").hidden = false;
-  document.querySelectorAll("nav a").forEach((a) => a.hash === "#" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  document.querySelectorAll("nav a").forEach((a) => !token && a.hash === "#" + name ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   clear(); main.innerHTML = `<p class="wait">Loading</p>`;
-  try { await VIEWS[name](() => mine === turn); } catch (e) {
+  const live = () => mine === turn;
+  try { await (token ? mail(live, token) : VIEWS[name](live)); } catch (e) {
     if (mine !== turn) return;
-    if (e.status === 401 || e.status === 403) { await auth.signOut(); return signIn(false, e.message); }
     console.error(e);
     main.innerHTML = `<div class="band"><h1>That didn't load</h1><p>${esc(e.status ? e.message : "Check your connection and try again.")}</p><button class="go" type="button">Try again</button></div>`;
     $("button", main).onclick = route;
   }
 }
 addEventListener("hashchange", route);
+// Leftovers from when the site had accounts: old invite links and saved sign-ins.
+if (location.search) history.replaceState(null, "", location.pathname + location.hash);
+try { localStorage.removeItem("sb-hohsakqrqlmcviaalvcb-auth-token"); } catch { /* storage is blocked */ }
 // Coming back to the tab after a while shows fresh numbers.
 let left = 0;
 document.addEventListener("visibilitychange", () => { if (document.hidden) left = Date.now(); else if (left && Date.now() - left > 600000 && !$("#f")) route(); });
